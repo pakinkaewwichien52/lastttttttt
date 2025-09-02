@@ -29,9 +29,8 @@
   <div id="label-container"></div>
 
   <script type="text/javascript">
-    // ⭐ เปลี่ยน xxxxxx เป็นรหัสโมเดลของคุณ เช่น 4iWC-LT57
-    const MODEL_URL = "https://teachablemachine.withgoogle.com/models/4iWC-LT57/"; 
-    const MQTT_TOPIC = "LED23"; // ให้ตรงกับ ESP32
+    const URL = "https://teachablemachine.withgoogle.com/models/XEDFXkCZA/";
+    const MQTT_TOPIC = "tomato";
 
     let model, webcam, labelContainer, maxPredictions;
     let mqttClient;
@@ -50,37 +49,35 @@
       return new Promise((resolve, reject) => {
         try {
           const clientId = "web_" + Math.floor(Math.random() * 10000);
-          mqttClient = new Paho.MQTT.Client("wss://broker.hivemq.com:8884/mqtt", clientId);
+          mqttClient = new Paho.MQTT.Client("broker.hivemq.com", 8884, "/mqtt", clientId);
 
-          mqttClient.onConnectionLost = () => {
-            updateStatus("MQTT หลุดการเชื่อมต่อ กำลัง reconnect...", "error");
+          mqttClient.onConnectionLost = (responseObject) => {
+            console.error("MQTT lost:", responseObject.errorMessage);
+            updateStatus("MQTT lost. Reconnecting...", "error");
             if (isRunning) {
-              setTimeout(() => connectMQTT().catch(() => {}), 3000);
+              setTimeout(() => connectMQTT().catch(() => {}), 5000);
             }
-          };
-
-          mqttClient.onMessageArrived = (msg) => {
-            console.log("MQTT received:", msg.payloadString);
           };
 
           mqttClient.connect({
             useSSL: true,
-            timeout: 15,
+            timeout: 30,
             keepAliveInterval: 60,
             cleanSession: true,
             onSuccess: () => {
               console.log("MQTT connected");
               updateStatus("MQTT เชื่อมต่อสำเร็จ", "success");
-              mqttClient.subscribe(MQTT_TOPIC); // ⭐ subscribe กลับมาด้วย
               resolve();
             },
             onFailure: (e) => {
+              console.error("MQTT failed:", e.errorMessage);
               updateStatus("MQTT ล้มเหลว: " + e.errorMessage, "error");
               reject(e);
             }
           });
         } catch (error) {
-          updateStatus("MQTT setup error: " + error.message, "error");
+          console.error("MQTT setup error:", error);
+          updateStatus("MQTT setup error: " + (error?.message || JSON.stringify(error)), "error");
           reject(error);
         }
       });
@@ -93,15 +90,27 @@
         await connectMQTT();
 
         updateStatus("กำลังโหลดโมเดล...");
-        model = await tmImage.load(MODEL_URL + "model.json", MODEL_URL + "metadata.json");
+        const modelURL = URL + "model.json";
+        const metadataURL = URL + "metadata.json";
+        model = await tmImage.load(modelURL, metadataURL);
         maxPredictions = model.getTotalClasses();
         updateStatus("โหลดโมเดลสำเร็จ", "success");
 
         updateStatus("กำลังเปิดกล้อง...");
         webcam = new tmImage.Webcam(320, 240, false);
-        await webcam.setup({ facingMode: facingMode || "environment" });
-        await webcam.play();
-
+        try {
+          await webcam.setup({ facingMode: facingMode || "environment" });
+          await webcam.play();
+        } catch (error) {
+          if (error.name === "NotAllowedError") {
+            updateStatus("กรุณาอนุญาตการเข้าถึงกล้อง", "error");
+          } else if (error.name === "NotFoundError") {
+            updateStatus("ไม่พบกล้องที่ระบุ", "error");
+          } else {
+            updateStatus("ไม่สามารถเปิดกล้องได้: " + (error?.message || JSON.stringify(error)), "error");
+          }
+          throw error;
+        }
         document.getElementById("webcam-container").innerHTML = '';
         document.getElementById("webcam-container").appendChild(webcam.canvas);
 
@@ -111,19 +120,28 @@
           labelContainer.appendChild(document.createElement("div"));
         }
 
-        updateStatus("เริ่มตรวจจับ...", "success");
-        loop();
+        updateStatus("กล้องเปิดสำเร็จ - กำลังตรวจจับ...", "success");
+        window.requestAnimationFrame(loop);
+
       } catch (error) {
-        updateStatus("Init error: " + error.message, "error");
+        console.error("Init error:", error);
+        updateStatus("Error: " + (error?.message || JSON.stringify(error)), "error");
         isRunning = false;
       }
     }
 
     async function loop() {
-      if (!isRunning) return;
-      webcam.update();
-      await predict();
-      setTimeout(() => loop(), 150);
+      if (!paused && isRunning && webcam) {
+        try {
+          webcam.update();
+          await predict();
+        } catch (error) {
+          updateStatus("Prediction error: " + (error?.message || JSON.stringify(error)), "error");
+        }
+      }
+      if (isRunning) {
+        setTimeout(() => window.requestAnimationFrame(loop), 100);
+      }
     }
 
     async function predict() {
@@ -152,15 +170,15 @@
                 updateStatus("MQTT ไม่ได้เชื่อมต่อ", "error");
               }
             } catch (error) {
-              updateStatus("ส่ง MQTT ล้มเหลว: " + error.message, "error");
+              updateStatus("ส่ง MQTT ล้มเหลว: " + (error?.message || JSON.stringify(error)), "error");
             } finally {
               sending = false;
               paused = false;
               setTimeout(() => {
                 if (isRunning) updateStatus("กำลังตรวจจับ...", "success");
-              }, 800);
+              }, 1000);
             }
-          }, 1500); // ⭐ ลดเวลาหน่วงเหลือ 1.5 วินาที
+          }, 3000);
           break;
         }
       }
@@ -174,9 +192,6 @@
 
       if (webcam) {
         try { webcam.stop(); } catch (e) {}
-        if (webcam.stream) {
-          webcam.stream.getTracks().forEach(track => track.stop()); // ⭐ ปิดกล้องให้จริง ๆ
-        }
         webcam = null;
       }
 
