@@ -29,7 +29,8 @@
   <div id="label-container"></div>
 
   <script type="text/javascript">
-    const URL = "https://teachablemachine.withgoogle.com/models/4iWC-LT57/";
+    // ⭐ เปลี่ยน xxxxxx เป็นรหัสโมเดลของคุณ เช่น 4iWC-LT57
+    const MODEL_URL = "https://teachablemachine.withgoogle.com/models/4iWC-LT57/"; 
     const MQTT_TOPIC = "LED23"; // ให้ตรงกับ ESP32
 
     let model, webcam, labelContainer, maxPredictions;
@@ -58,6 +59,10 @@
             }
           };
 
+          mqttClient.onMessageArrived = (msg) => {
+            console.log("MQTT received:", msg.payloadString);
+          };
+
           mqttClient.connect({
             useSSL: true,
             timeout: 15,
@@ -66,6 +71,7 @@
             onSuccess: () => {
               console.log("MQTT connected");
               updateStatus("MQTT เชื่อมต่อสำเร็จ", "success");
+              mqttClient.subscribe(MQTT_TOPIC); // ⭐ subscribe กลับมาด้วย
               resolve();
             },
             onFailure: (e) => {
@@ -87,7 +93,7 @@
         await connectMQTT();
 
         updateStatus("กำลังโหลดโมเดล...");
-        model = await tmImage.load(URL + "model.json", URL + "metadata.json");
+        model = await tmImage.load(MODEL_URL + "model.json", MODEL_URL + "metadata.json");
         maxPredictions = model.getTotalClasses();
         updateStatus("โหลดโมเดลสำเร็จ", "success");
 
@@ -154,7 +160,7 @@
                 if (isRunning) updateStatus("กำลังตรวจจับ...", "success");
               }, 800);
             }
-          }, 2000);
+          }, 1500); // ⭐ ลดเวลาหน่วงเหลือ 1.5 วินาที
           break;
         }
       }
@@ -168,6 +174,9 @@
 
       if (webcam) {
         try { webcam.stop(); } catch (e) {}
+        if (webcam.stream) {
+          webcam.stream.getTracks().forEach(track => track.stop()); // ⭐ ปิดกล้องให้จริง ๆ
+        }
         webcam = null;
       }
 
